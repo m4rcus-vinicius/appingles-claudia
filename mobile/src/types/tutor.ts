@@ -22,6 +22,24 @@ export interface GrammarCorrection {
   category: CorrectionCategory;
 }
 
+export interface ConversationTurn {
+  role: 'user' | 'tutor';
+  text: string;
+  timestamp: string;
+}
+
+export interface ConversationMemory {
+  summary: string;
+  recentTurns: ConversationTurn[];
+  recentCorrections?: Array<{
+    userSaid: string;
+    correction: string;
+    category?: string;
+  }>;
+  sessionCount: number;
+  lastSessionAt: string | null;
+}
+
 export type ServerMessage =
   | {
       type: 'session_ready';
@@ -52,6 +70,10 @@ export type ServerMessage =
       type: 'transcript';
       role: 'user' | 'tutor';
       text: string;
+    }
+  | {
+      type: 'memory_summary';
+      summary: string;
     }
   | {
       type: 'error';

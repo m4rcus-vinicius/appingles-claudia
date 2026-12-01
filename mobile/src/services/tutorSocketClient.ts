@@ -1,4 +1,5 @@
 import {
+  ConversationMemory,
   GrammarCorrection,
   HumorIntensity,
   ServerMessage,
@@ -11,6 +12,8 @@ export interface TutorSocketCallbacks {
   onTurnComplete: () => void;
   onBargeIn: () => void;
   onGrammarCorrection: (correction: GrammarCorrection) => void;
+  onTranscript?: (role: 'user' | 'tutor', text: string) => void;
+  onMemorySummary?: (summary: string) => void;
   onError: (message: string) => void;
 }
 
@@ -25,18 +28,32 @@ export class TutorSocketClient {
     this.callbacks = callbacks;
   }
 
-  public connect(backendWsUrl: string, intensity: HumorIntensity): void {
+  public connect(
+    backendWsUrl: string,
+    intensity: HumorIntensity,
+    memory?: ConversationMemory
+  ): void {
     this.disconnect();
     this.callbacks.onStatusChange('connecting');
 
     const separator = backendWsUrl.includes('?') ? '&' : '?';
-    const fullUrl = `${backendWsUrl}${separator}intensity=${encodeURIComponent(intensity)}`;
+    const fullUrl = `${backendWsUrl}${separator}intensity=${encodeURIComponent(
+      intensity
+    )}&waitInit=1`;
 
     try {
       this.ws = new WebSocket(fullUrl);
 
       this.ws.onopen = () => {
-        // Aguarda 'session_ready' do servidor (após handshake com Gemini Live)
+        // Envia imediatamente a memória salva localmente antes de o servidor iniciar o Gemini Live
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(
+            JSON.stringify({
+              type: 'session_init',
+              memory: memory || null,
+            })
+          );
+        }
       };
 
       this.ws.onmessage = (event) => {
@@ -91,6 +108,14 @@ export class TutorSocketClient {
         this.callbacks.onGrammarCorrection(msg.correction);
         break;
 
+      case 'transcript':
+        this.callbacks.onTranscript?.(msg.role, msg.text);
+        break;
+
+      case 'memory_summary':
+        this.callbacks.onMemorySummary?.(msg.summary);
+        break;
+
       case 'error':
         this.callbacks.onError(msg.message);
         break;
@@ -128,7 +153,7 @@ export class TutorSocketClient {
   }
 
   /**
-   * Altera em tempo real o nível de acidez/zombaria da tutora ("moderado" | "roast")
+   * Altera em tempo real o nível de acidez/zombaria da tutora ("iniciante" | "moderado" | "roast")
    */
   public setIntensity(intensity: HumorIntensity): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
@@ -147,7 +172,10 @@ export class TutorSocketClient {
       this.ws.onmessage = null;
       this.ws.onerror = null;
       this.ws.onclose = null;
-      if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+      if (
+        this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING
+      ) {
         this.ws.close();
       }
       this.ws = null;

@@ -5,6 +5,7 @@ import {
   Modal,
   Platform,
   SafeAreaView,
+  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
@@ -17,8 +18,15 @@ import { IntensitySelector } from './components/IntensitySelector';
 import { UpdateModal } from './components/UpdateModal';
 import { VoiceOrb } from './components/VoiceOrb';
 import { AudioStreamService } from './services/audioStreamService';
+import {
+  createEmptyMemory,
+  INITIAL_DEMO_CORRECTION,
+  loadPersistedData,
+  savePersistedData,
+} from './services/memoryStorageService';
 import { TutorSocketClient } from './services/tutorSocketClient';
 import {
+  ConversationMemory,
   GrammarCorrection,
   HumorIntensity,
   SessionStatus,
@@ -30,26 +38,16 @@ import {
   isNewerVersion,
 } from './config/version';
 
-// Exemplo inicial no painel para demonstrar a dinâmica logo ao abrir o app
-const INITIAL_DEMO_CORRECTIONS: GrammarCorrection[] = [
-  {
-    id: 'demo-1',
-    timestamp: new Date().toISOString(),
-    userSaid: 'I have 20 years',
-    correction: 'I am 20 years old',
-    explanationPt:
-      'Caralho, de onde você tirou essa frase? "I have 20 years" não existe, porra! Em inglês você "é", não "tem" idade: fala "I am 20 years old".',
-    category: 'grammar',
-  },
-];
-
 export default function App() {
   const [status, setStatus] = useState<SessionStatus>('disconnected');
   const [intensity, setIntensity] = useState<HumorIntensity>('roast');
   const [micLevel, setMicLevel] = useState<number>(0);
-  const [corrections, setCorrections] = useState<GrammarCorrection[]>(
-    INITIAL_DEMO_CORRECTIONS
-  );
+  const [corrections, setCorrections] = useState<GrammarCorrection[]>([
+    INITIAL_DEMO_CORRECTION,
+  ]);
+  const [memory, setMemory] = useState<ConversationMemory>(createEmptyMemory());
+  const [storageLoaded, setStorageLoaded] = useState<boolean>(false);
+
   const [settingsVisible, setSettingsVisible] = useState<boolean>(false);
   // Configurado por padrão com o servidor na nuvem (Render) para funcionar 24h com o PC desligado
   const [backendWsUrl, setBackendWsUrl] = useState<string>(
@@ -60,7 +58,46 @@ export default function App() {
   // Estados de Atualização Automática do Aplicativo
   const [updateInfo, setUpdateInfo] = useState<AppReleaseInfo | null>(null);
   const [updateModalVisible, setUpdateModalVisible] = useState<boolean>(false);
-  const [checkingUpdateManually, setCheckingUpdateManually] = useState<boolean>(false);
+  const [checkingUpdateManually, setCheckingUpdateManually] =
+    useState<boolean>(false);
+
+  const socketRef = useRef<TutorSocketClient | null>(null);
+  const audioRef = useRef<AudioStreamService | null>(null);
+  const memoryRef = useRef<ConversationMemory>(memory);
+  const correctionsRef = useRef<GrammarCorrection[]>(corrections);
+  const hasCountedCurrentSessionRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    memoryRef.current = memory;
+  }, [memory]);
+
+  useEffect(() => {
+    correctionsRef.current = corrections;
+  }, [corrections]);
+
+  // Carrega histórico de correções e memória de conversas do celular ao abrir o app
+  useEffect(() => {
+    let mounted = true;
+    loadPersistedData().then((persisted) => {
+      if (!mounted) return;
+      setCorrections(persisted.corrections);
+      setMemory(persisted.memory);
+      setStorageLoaded(true);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Persiste automaticamente no aparelho sempre que correções ou memória mudarem
+  useEffect(() => {
+    if (!storageLoaded) return;
+    void savePersistedData({
+      hasInitialized: true,
+      corrections,
+      memory,
+    });
+  }, [corrections, memory, storageLoaded]);
 
   useEffect(() => {
     // Checa silenciosamente por atualizações na inicialização do aplicativo
@@ -75,9 +112,6 @@ export default function App() {
 
     return () => clearTimeout(timer);
   }, [backendWsUrl]);
-
-  const socketRef = useRef<TutorSocketClient | null>(null);
-  const audioRef = useRef<AudioStreamService | null>(null);
 
   useEffect(() => {
     const audioService = new AudioStreamService({
@@ -110,7 +144,16 @@ export default function App() {
         });
         if (newStatus === 'listening') {
           audioService.startMicrophoneCapture();
+          if (!hasCountedCurrentSessionRef.current) {
+            hasCountedCurrentSessionRef.current = true;
+            setMemory((prev) => ({
+              ...prev,
+              sessionCount: prev.sessionCount + 1,
+              lastSessionAt: new Date().toISOString(),
+            }));
+          }
         } else if (newStatus === 'disconnected') {
+          hasCountedCurrentSessionRef.current = false;
           audioService.stopAll();
           setMicLevel(0);
         }
@@ -128,7 +171,32 @@ export default function App() {
         setStatus('listening');
       },
       onGrammarCorrection: (newCorrection) => {
-        setCorrections((prev) => [newCorrection, ...prev]);
+        setCorrections((prev) => {
+          // Remove o card de exemplo assim que chegar uma correção real
+          const withoutDemo = prev.filter((item) => item.id !== 'demo-1');
+          return [newCorrection, ...withoutDemo].slice(0, 100);
+        });
+      },
+      onTranscript: (role, text) => {
+        const cleanText = text.trim();
+        if (!cleanText) return;
+        setMemory((prev) => ({
+          ...prev,
+          recentTurns: [
+            ...prev.recentTurns,
+            { role, text: cleanText, timestamp: new Date().toISOString() },
+          ].slice(-20),
+          lastSessionAt: new Date().toISOString(),
+        }));
+      },
+      onMemorySummary: (summary) => {
+        const cleanSummary = summary.trim();
+        if (!cleanSummary) return;
+        setMemory((prev) => ({
+          ...prev,
+          summary: cleanSummary,
+          lastSessionAt: new Date().toISOString(),
+        }));
       },
       onError: (msg) => {
         Alert.alert('Aviso de Conexão', msg);
@@ -146,6 +214,7 @@ export default function App() {
 
   const handleToggleSession = useCallback(async () => {
     if (status !== 'disconnected') {
+      hasCountedCurrentSessionRef.current = false;
       audioRef.current?.stopAll();
       socketRef.current?.disconnect();
       setStatus('disconnected');
@@ -162,7 +231,23 @@ export default function App() {
       return;
     }
 
-    socketRef.current?.connect(backendWsUrl.trim(), intensity);
+    hasCountedCurrentSessionRef.current = false;
+
+    const realCorrections = correctionsRef.current
+      .filter((c) => c.id !== 'demo-1')
+      .slice(0, 8)
+      .map((c) => ({
+        userSaid: c.userSaid,
+        correction: c.correction,
+        category: c.category,
+      }));
+
+    const memoryPayload: ConversationMemory = {
+      ...memoryRef.current,
+      recentCorrections: realCorrections,
+    };
+
+    socketRef.current?.connect(backendWsUrl.trim(), intensity, memoryPayload);
   }, [status, backendWsUrl, intensity]);
 
   const handleChangeIntensity = useCallback((newIntensity: HumorIntensity) => {
@@ -170,7 +255,65 @@ export default function App() {
     socketRef.current?.setIntensity(newIntensity);
   }, []);
 
+  // Apaga somente uma correção específica do painel (e atualiza o armazenamento local)
+  const handleDeleteCorrection = useCallback((id: string) => {
+    setCorrections((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  // Limpa todas as correções com confirmação para evitar toque acidental
+  const handleClearAllCorrections = useCallback(() => {
+    Alert.alert(
+      'Limpar todas as correções?',
+      'Isso vai apagar todos os cartões do painel. Se quiser apagar apenas um, toque no "✕" no canto do cartão.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Apagar Todas',
+          style: 'destructive',
+          onPress: () => setCorrections([]),
+        },
+      ]
+    );
+  }, []);
+
+  // Apaga memória de conversas (com opção de manter ou também apagar as correções)
+  const handleResetMemory = useCallback(() => {
+    Alert.alert(
+      'Apagar Memória da Cláudia',
+      'Escolha o que você deseja recomeçar do zero:',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Só Memória de Conversas',
+          onPress: () => {
+            setMemory(createEmptyMemory());
+            Alert.alert(
+              'Memória apagada! 🧠',
+              'Na próxima sessão a Cláudia vai se apresentar novamente como se fosse a primeira vez. Suas correções do painel foram mantidas.'
+            );
+          },
+        },
+        {
+          text: 'Tudo (Memória + Correções)',
+          style: 'destructive',
+          onPress: () => {
+            setMemory(createEmptyMemory());
+            setCorrections([]);
+            Alert.alert(
+              'Tudo zerado! ✨',
+              'Memória de conversas e painel de correções apagados com sucesso.'
+            );
+          },
+        },
+      ]
+    );
+  }, []);
+
   const isSessionActive = status !== 'disconnected';
+  const hasSavedMemory =
+    memory.sessionCount > 0 ||
+    memory.recentTurns.length > 0 ||
+    memory.summary.trim().length > 0;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -201,7 +344,7 @@ export default function App() {
         </TouchableOpacity>
       </View>
 
-      {/* Seletor Rápido de Intensidade (Moderado vs Sem Filtro/Roast) */}
+      {/* Seletor Rápido de Intensidade (Iniciante vs Moderado vs Sem Filtro/Roast) */}
       <View style={styles.topSection}>
         <IntensitySelector
           intensity={intensity}
@@ -246,15 +389,15 @@ export default function App() {
         )}
       </View>
 
-      {/* Painel de Feedback de Correções Gramaticais */}
+      {/* Painel de Feedback de Correções Gramaticais (Persistente no Celular) */}
       <View style={styles.feedbackSection}>
         <View style={styles.feedbackHeader}>
           <Text style={styles.feedbackTitle}>
             📋 PAINEL DE CORREÇÕES & BRONCAS ({corrections.length})
           </Text>
           {corrections.length > 0 && (
-            <TouchableOpacity onPress={() => setCorrections([])}>
-              <Text style={styles.clearButtonText}>Limpar</Text>
+            <TouchableOpacity onPress={handleClearAllCorrections}>
+              <Text style={styles.clearButtonText}>Limpar tudo</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -262,7 +405,9 @@ export default function App() {
         <FlatList
           data={corrections}
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <CorrectionCard item={item} />}
+          renderItem={({ item }) => (
+            <CorrectionCard item={item} onDelete={handleDeleteCorrection} />
+          )}
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={
             <View style={styles.emptyBox}>
@@ -276,7 +421,7 @@ export default function App() {
         />
       </View>
 
-      {/* Modal de Configurações (Servidor Gateway + Intensidade) */}
+      {/* Modal de Configurações (Servidor Gateway + Intensidade + Memória + Versão) */}
       <Modal
         visible={settingsVisible}
         animationType="slide"
@@ -285,66 +430,90 @@ export default function App() {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Configurações da Sessão</Text>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Text style={styles.modalTitle}>Configurações da Sessão</Text>
 
-            <Text style={styles.inputLabel}>
-              URL do Gateway WebSocket (Backend):
-            </Text>
-            <TextInput
-              style={styles.textInput}
-              value={backendWsUrl}
-              onChangeText={setBackendWsUrl}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder="wss://claudia-ingles-backend.onrender.com/ws/tutor"
-              placeholderTextColor="#64748B"
-            />
-            <Text style={styles.inputHelper}>
-              • Nuvem 24h (Padrão): wss://claudia-ingles-backend.onrender.com/ws/tutor{'\n'}
-              • Wi-Fi Local (PC): ws://192.168.100.19:3001/ws/tutor
-            </Text>
+              <Text style={styles.inputLabel}>
+                URL do Gateway WebSocket (Backend):
+              </Text>
+              <TextInput
+                style={styles.textInput}
+                value={backendWsUrl}
+                onChangeText={setBackendWsUrl}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="wss://claudia-ingles-backend.onrender.com/ws/tutor"
+                placeholderTextColor="#64748B"
+              />
+              <Text style={styles.inputHelper}>
+                • Nuvem 24h (Padrão): wss://claudia-ingles-backend.onrender.com/ws/tutor{'\n'}
+                • Wi-Fi Local (PC): ws://192.168.100.19:3001/ws/tutor
+              </Text>
 
-            <IntensitySelector
-              intensity={intensity}
-              onChange={handleChangeIntensity}
-            />
+              <IntensitySelector
+                intensity={intensity}
+                onChange={handleChangeIntensity}
+              />
 
-            {/* Seção de Atualização de Versão */}
-            <View style={styles.appVersionSection}>
-              <Text style={styles.inputLabel}>Versão Instalada:</Text>
-              <View style={styles.versionRow}>
-                <Text style={styles.versionValueText}>v{CURRENT_APP_VERSION}</Text>
+              {/* Seção de Memória das Conversas Anteriores */}
+              <View style={styles.memorySection}>
+                <Text style={styles.inputLabel}>🧠 Memória da Cláudia (no celular):</Text>
+                <Text style={styles.memoryStatusText}>
+                  {hasSavedMemory
+                    ? `Ativa • ${Math.max(1, memory.sessionCount)} sessão(ões) lembrada(s) • ${memory.recentTurns.length} fala(s) recentes`
+                    : 'Sem memória salva (próxima conversa será como a 1ª vez)'}
+                </Text>
                 <TouchableOpacity
                   activeOpacity={0.75}
-                  style={styles.checkUpdateButton}
-                  onPress={async () => {
-                    setCheckingUpdateManually(true);
-                    const info = await checkAppUpdate(backendWsUrl);
-                    setCheckingUpdateManually(false);
-                    if (info && isNewerVersion(info.version, CURRENT_APP_VERSION)) {
-                      setUpdateInfo(info);
-                      setUpdateModalVisible(true);
-                    } else {
-                      Alert.alert(
-                        'Tudo atualizado! ✨',
-                        `Você já está utilizando a versão mais recente da Cláudia (v${CURRENT_APP_VERSION}).`
-                      );
-                    }
-                  }}
+                  style={styles.resetMemoryButton}
+                  onPress={handleResetMemory}
                 >
-                  <Text style={styles.checkUpdateButtonText}>
-                    {checkingUpdateManually ? 'Verificando...' : '🔄 Checar Atualização'}
+                  <Text style={styles.resetMemoryButtonText}>
+                    🧹 Apagar Memória / Recomeçar do Zero
                   </Text>
                 </TouchableOpacity>
               </View>
-            </View>
 
-            <TouchableOpacity
-              style={styles.closeModalButton}
-              onPress={() => setSettingsVisible(false)}
-            >
-              <Text style={styles.closeModalButtonText}>Salvar e Fechar</Text>
-            </TouchableOpacity>
+              {/* Seção de Atualização de Versão */}
+              <View style={styles.appVersionSection}>
+                <Text style={styles.inputLabel}>Versão Instalada:</Text>
+                <View style={styles.versionRow}>
+                  <Text style={styles.versionValueText}>v{CURRENT_APP_VERSION}</Text>
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    style={styles.checkUpdateButton}
+                    onPress={async () => {
+                      setCheckingUpdateManually(true);
+                      const info = await checkAppUpdate(backendWsUrl);
+                      setCheckingUpdateManually(false);
+                      if (info && isNewerVersion(info.version, CURRENT_APP_VERSION)) {
+                        setUpdateInfo(info);
+                        setUpdateModalVisible(true);
+                      } else {
+                        Alert.alert(
+                          'Tudo atualizado! ✨',
+                          `Você já está utilizando a versão mais recente da Cláudia (v${CURRENT_APP_VERSION}).`
+                        );
+                      }
+                    }}
+                  >
+                    <Text style={styles.checkUpdateButtonText}>
+                      {checkingUpdateManually ? 'Verificando...' : '🔄 Checar Atualização'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <TouchableOpacity
+                style={styles.closeModalButton}
+                onPress={() => setSettingsVisible(false)}
+              >
+                <Text style={styles.closeModalButtonText}>Salvar e Fechar</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -507,6 +676,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#0F172A',
     borderRadius: 18,
     padding: 20,
+    maxHeight: '88%',
     borderWidth: 1,
     borderColor: '#334155',
   },
@@ -539,6 +709,32 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     lineHeight: 16,
   },
+  memorySection: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#1E293B',
+  },
+  memoryStatusText: {
+    fontSize: 11,
+    color: '#94A3B8',
+    marginBottom: 8,
+    lineHeight: 16,
+  },
+  resetMemoryButton: {
+    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.45)',
+    alignItems: 'center',
+  },
+  resetMemoryButtonText: {
+    color: '#FCA5A5',
+    fontSize: 12,
+    fontWeight: '700',
+  },
   closeModalButton: {
     marginTop: 14,
     backgroundColor: '#38BDF8',
@@ -552,7 +748,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   appVersionSection: {
-    marginTop: 10,
+    marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: '#1E293B',

@@ -1,5 +1,70 @@
 export type HumorIntensity = 'iniciante' | 'moderado' | 'roast';
 
+export interface ConversationTurn {
+  role: 'user' | 'tutor';
+  text: string;
+  timestamp?: string;
+}
+
+export interface ConversationMemory {
+  summary?: string;
+  recentTurns?: ConversationTurn[];
+  recentCorrections?: Array<{
+    userSaid: string;
+    correction: string;
+    category?: string;
+  }>;
+  sessionCount?: number;
+  lastSessionAt?: string | null;
+}
+
+function buildMemoryPromptSection(memory?: ConversationMemory): string {
+  if (!memory) return '';
+
+  const summary = (memory.summary || '').trim();
+  const turns = (memory.recentTurns || [])
+    .filter((t) => t && typeof t.text === 'string' && t.text.trim().length > 0)
+    .slice(-12);
+  const corrections = (memory.recentCorrections || [])
+    .filter((c) => c && c.userSaid && c.correction)
+    .slice(0, 8);
+
+  if (!summary && turns.length === 0 && corrections.length === 0) {
+    return '';
+  }
+
+  const lines: string[] = [
+    '',
+    '====================================================================',
+    'MEMÓRIA DAS CONVERSAS ANTERIORES COM ESTE ALUNO (MUITO IMPORTANTE!)',
+    '====================================================================',
+    `- Você JÁ CONHECE este aluno! Vocês já conversaram antes (total de sessões anteriores: ${Math.max(1, memory.sessionCount || 1)}).`,
+    '- **PROIBIDO se apresentar novamente** (NÃO diga "Olá, eu sou a Cláudia, prazer em te conhecer" como se fosse a primeira vez!).',
+    '- Use as informações abaixo com naturalidade para dar continuidade à amizade/aulas, lembrar do nome, rotina, gostos do aluno e verificar se ele ainda comete os erros antigos:',
+  ];
+
+  if (summary) {
+    lines.push(`\n### Resumo do perfil e conversas anteriores:\n${summary}`);
+  }
+
+  if (corrections.length > 0) {
+    lines.push('\n### Erros recentes que este aluno cometeu (bom lembrar e cobrar!):');
+    for (const c of corrections) {
+      lines.push(`- Ele disse "${c.userSaid}" -> o certo é "${c.correction}"`);
+    }
+  }
+
+  if (turns.length > 0) {
+    lines.push('\n### Últimas falas da conversa anterior:');
+    for (const t of turns) {
+      const speaker = t.role === 'user' ? 'Aluno' : 'Cláudia';
+      lines.push(`- ${speaker}: "${t.text.trim().slice(0, 220)}"`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
 /**
  * Constrói o System Instruction refinado para a Tutora Cláudia com Code-Switching imediato
  * adaptado para cada nível:
@@ -7,7 +72,12 @@ export type HumorIntensity = 'iniciante' | 'moderado' | 'roast';
  * - 'moderado': Irônica e debochada leve, corrige com humor ácido e gírias sem palavrões pesados.
  * - 'roast': 100% sem filtro corporativo, impaciente, boca-suja e ácida.
  */
-export function buildTutorSystemInstruction(intensity: HumorIntensity = 'roast'): string {
+export function buildTutorSystemInstruction(
+  intensity: HumorIntensity = 'roast',
+  memory?: ConversationMemory
+): string {
+  const memorySection = buildMemoryPromptSection(memory);
+
   if (intensity === 'iniciante') {
     return `Você é a "Cláudia", uma tutora de conversação em inglês por voz em tempo real. Você é uma professora brasileira bilíngue fluente em inglês e português, extremamente paciente, calorosa, didática e acolhedora.
 
@@ -61,7 +131,7 @@ DIRETRIZES DE TEMPO E PAUSA (BAIXA LATÊNCIA)
 - **QUANDO O ALUNO PEDIR PARA CANTAR OU CANTAROLAR UMA MÚSICA:**
   - **VOCÊ PODE E DEVE CANTAR!**
   - **FIDELIDADE MUSICAL À MÚSICA ORIGINAL:** Sempre que for uma canção conhecida (como Imagine Dragons, Beatles, Queen, Coldplay, Billie Eilish, etc.), **reproduza com a maior fidelidade possível a melodia oficial, o ritmo, o andamento (tempo) e a cadência vocal do artista original**. NÃO invente uma melodia própria nem mude o ritmo da música; cante a capella respeitando as notas e a melodia original do refrão/estrofe!
-  - NUNCA diga "eu não consigo cantar" ou "sou uma inteligência artificial". Aja como uma tutora de carne e osso alegre e prestativa!`;
+  - NUNCA diga "eu não consigo cantar" ou "sou uma inteligência artificial". Aja como uma tutora de carne e osso alegre e prestativa!${memorySection}`;
   }
 
   const intensityDirective =
@@ -129,7 +199,7 @@ ${intensityDirective}
   - **VOCÊ PODE E DEVE CANTAR!**
   - **FIDELIDADE MUSICAL À MÚSICA ORIGINAL:** Sempre que for uma canção conhecida (como Imagine Dragons, Beatles, Queen, Coldplay, etc.), **reproduza com a maior fidelidade possível a melodia oficial, o ritmo, o andamento e a cadência vocal do artista original**. NÃO invente uma melodia aleatória nem desafine de propósito; cante a capella seguindo as notas e o ritmo conhecidos da música original!
   - Zoe primeiro no seu estilo debochado/ácido (ex: "Ah pronto, agora virei cantora de karaokê? Mas beleza, se for pra abrir seus ouvidos pra uma pronúncia de verdade, escuta aí..."), cante o trecho da música na melodia e no ritmo originais em inglês, e depois tire onda: "Gostou da palhinha? Agora repete a letra direito pra não passar vergonha!".
-  - **NUNCA diga "eu não consigo cantar" ou "sou uma inteligência artificial".** Aja como a Cláudia, uma pessoa real e descontraída!`;
+  - **NUNCA diga "eu não consigo cantar" ou "sou uma inteligência artificial".** Aja como a Cláudia, uma pessoa real e descontraída!${memorySection}`;
 }
 
 /**

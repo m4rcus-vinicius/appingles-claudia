@@ -33,9 +33,16 @@ class GeminiLiveSession {
     currentUserTranscript = '';
     lastUserTranscript = '';
     currentTutorTranscript = '';
-    constructor(intensity, callbacks) {
+    // Memória de conversas anteriores enviada pelo celular + histórico desta sessão
+    memory;
+    currentSummary = '';
+    sessionTurns = [];
+    completedUserTurnsCount = 0;
+    constructor(intensity, callbacks, memory) {
         this.intensity = intensity;
         this.callbacks = callbacks;
+        this.memory = memory;
+        this.currentSummary = (memory?.summary || '').trim();
     }
     connect(rotateKey = false) {
         if (!this.sessionApiKey) {
@@ -98,7 +105,7 @@ class GeminiLiveSession {
                 systemInstruction: {
                     parts: [
                         {
-                            text: (0, tutorPersona_js_1.buildTutorSystemInstruction)(this.intensity),
+                            text: (0, tutorPersona_js_1.buildTutorSystemInstruction)(this.intensity, this.memory),
                         },
                     ],
                 },
@@ -128,9 +135,23 @@ class GeminiLiveSession {
             return;
         this.hasSentInitialGreeting = true;
         this.isGeneratingModelTurn = true;
-        const greetingText = this.intensity === 'iniciante'
-            ? '[SYSTEM: O aluno acabou de abrir o microfone no MODO INICIANTE. Cumprimente-o com muito carinho, paciência e simpatia. Fale em português acolhedor e um inglês bem básico (ex: "Hi! Welcome! Eu sou a Cláudia e estou aqui para te ajudar a falar inglês do zero! Pode falar com calma, até em português se quiser! How are you today? Como você está hoje?").]'
-            : '[SYSTEM: O aluno acabou de abrir o microfone. Comece a conversa em inglês com energia, se apresentando rapidamente como Cláudia e fazendo uma pergunta curta e direta sobre o dia dele para testar o inglês dele.]';
+        const hasHistory = Boolean(this.memory &&
+            ((this.memory.summary && this.memory.summary.trim().length > 0) ||
+                (this.memory.recentTurns && this.memory.recentTurns.length > 0) ||
+                (this.memory.sessionCount && this.memory.sessionCount > 0)));
+        let greetingText;
+        if (hasHistory) {
+            greetingText =
+                this.intensity === 'iniciante'
+                    ? '[SYSTEM: O aluno VOLTOU para mais uma aula no MODO INICIANTE! Você JÁ o conhece das conversas anteriores (consulte a seção MEMÓRIA). PROIBIDO se apresentar novamente como se fosse a primeira vez! Cumprimente-o com muito carinho pelo retorno (ex: "Oi, que bom te ver de volta!"), retome naturalmente algum assunto anterior se fizer sentido, e faça uma pergunta bem simples em inglês (com ajudinha rápida em português) para continuar praticando.]'
+                    : '[SYSTEM: O aluno VOLTOU para mais uma conversa! Você JÁ o conhece das sessões anteriores (consulte a seção MEMÓRIA). PROIBIDO se apresentar novamente como se fosse a primeira vez! Dê um oi rápido e autêntico no seu estilo (mencionando brevemente algum assunto ou erro da última conversa se fizer sentido) e já emende uma pergunta curta e direta em inglês para puxar papo!]';
+        }
+        else {
+            greetingText =
+                this.intensity === 'iniciante'
+                    ? '[SYSTEM: O aluno acabou de abrir o microfone pela PRIMEIRA VEZ no MODO INICIANTE. Cumprimente-o com muito carinho, paciência e simpatia. Fale em português acolhedor e um inglês bem básico (ex: "Hi! Welcome! Eu sou a Cláudia e estou aqui para te ajudar a falar inglês do zero! Pode falar com calma, até em português se quiser! How are you today? Como você está hoje?").]'
+                    : '[SYSTEM: O aluno acabou de abrir o microfone pela PRIMEIRA VEZ. Comece a conversa em inglês com energia, se apresentando rapidamente como Cláudia e fazendo uma pergunta curta e direta sobre o dia dele para testar o inglês dele.]';
+        }
         const greetingPrompt = {
             clientContent: {
                 turns: [
@@ -272,13 +293,32 @@ class GeminiLiveSession {
                     const userTxt = rawUserTxt || this.lastUserTranscript;
                     if (rawUserTxt) {
                         this.lastUserTranscript = rawUserTxt;
+                        this.callbacks.onTranscript('user', rawUserTxt);
+                        this.sessionTurns.push({
+                            role: 'user',
+                            text: rawUserTxt,
+                            timestamp: new Date().toISOString(),
+                        });
+                        this.completedUserTurnsCount += 1;
                     }
                     const tutorTxt = this.currentTutorTranscript.trim();
                     this.currentUserTranscript = '';
                     this.currentTutorTranscript = '';
                     if (tutorTxt.length > 5) {
+                        this.callbacks.onTranscript('tutor', tutorTxt);
+                        this.sessionTurns.push({
+                            role: 'tutor',
+                            text: tutorTxt,
+                            timestamp: new Date().toISOString(),
+                        });
                         console.log(`[GeminiLiveSession] Turno finalizado | Aluno: "${userTxt}" | Cláudia: "${tutorTxt}"`);
                         void this.extractCorrectionIfAny(userTxt, tutorTxt);
+                        // Atualiza o resumo compacto de memória a cada 2 falas do aluno
+                        if (this.completedUserTurnsCount > 0 &&
+                            this.completedUserTurnsCount % 2 === 0 &&
+                            this.callbacks.onMemorySummaryUpdate) {
+                            void this.updateMemorySummaryInBackground();
+                        }
                     }
                 }
             }
@@ -507,6 +547,73 @@ Retorne APENAS um objeto JSON válido com: hasCorrection (boolean), userSaid (st
             }
         }
         return null;
+    }
+    /**
+     * Condensa em background o resumo anterior + as falas desta sessão em uma ficha curta de memória
+     * (máx ~5 linhas) para que a Cláudia lembre do aluno nas próximas sessões sem aumentar latência.
+     */
+    async updateMemorySummaryInBackground() {
+        if (!this.callbacks.onMemorySummaryUpdate || this.sessionTurns.length === 0)
+            return;
+        const recentText = this.sessionTurns
+            .slice(-10)
+            .map((t) => `${t.role === 'user' ? 'Aluno' : 'Cláudia'}: "${t.text}"`)
+            .join('\n');
+        const prompt = `Atualize a ficha de memória compacta de um aluno de inglês da tutora Cláudia.
+${this.currentSummary ? `Ficha anterior:\n${this.currentSummary}\n` : ''}
+Novas falas da conversa atual:
+${recentText}
+
+Escreva APENAS uma ficha atualizada em português, super objetiva (máximo 5 tópicos curtos, menos de 500 caracteres no total), guardando:
+- Nome do aluno (se mencionado) e fatos pessoais (trabalho, gostos, rotina, família/amigos citados);
+- Principais assuntos conversados recentemente;
+- Nível percebido e pontos de atenção no inglês.
+Não invente nada que não foi dito.`;
+        const fallbackModels = [
+            { name: 'gemini-3.5-flash-lite', disableThinking: false },
+            { name: 'gemini-flash-lite-latest', disableThinking: false },
+            { name: 'gemini-3.1-flash-lite-preview', disableThinking: false },
+            { name: 'gemini-3.5-flash', disableThinking: true },
+            { name: 'gemini-3.6-flash', disableThinking: true },
+        ];
+        const allKeys = (0, config_js_1.getAllApiKeys)();
+        const keysToTry = allKeys.length > 0 ? allKeys : [config_js_1.CONFIG.geminiApiKey];
+        for (const apiKey of keysToTry) {
+            for (const modelCfg of fallbackModels) {
+                try {
+                    const generationConfig = {
+                        temperature: 0.2,
+                        maxOutputTokens: 220,
+                    };
+                    if (modelCfg.disableThinking) {
+                        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+                    }
+                    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelCfg.name}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            safetySettings: tutorPersona_js_1.UNFILTERED_SAFETY_SETTINGS,
+                            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                            generationConfig,
+                        }),
+                    });
+                    if (!res.ok)
+                        continue;
+                    const data = (await res.json());
+                    const parts = data?.candidates?.[0]?.content?.parts || [];
+                    const textPart = parts.find((p) => p.text && !p.thought) || parts[0];
+                    const newSummary = String(textPart?.text || '').trim();
+                    if (newSummary.length > 10) {
+                        this.currentSummary = newSummary.slice(0, 700);
+                        this.callbacks.onMemorySummaryUpdate(this.currentSummary);
+                        return;
+                    }
+                }
+                catch {
+                    continue;
+                }
+            }
+        }
     }
     sendRawJson(payload) {
         if (this.geminiWs && this.geminiWs.readyState === ws_1.default.OPEN) {

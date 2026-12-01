@@ -6,7 +6,7 @@ import path from 'path';
 import type WebSocket from 'ws';
 import { CONFIG, getAllApiKeys } from './config.js';
 import { GeminiLiveSession } from './services/geminiLiveSession.js';
-import type { HumorIntensity } from './prompts/tutorPersona.js';
+import type { ConversationMemory, HumorIntensity } from './prompts/tutorPersona.js';
 
 const fastify = Fastify({
   logger: true,
@@ -141,16 +141,17 @@ const registerRoutes = async () => {
 
   await fastify.register(async function (app) {
     app.get('/ws/tutor', { websocket: true }, (socket: WebSocket, req) => {
-      const query = req.query as { intensity?: string };
-      const initialIntensity: HumorIntensity =
+      const query = req.query as { intensity?: string; waitInit?: string };
+      let currentIntensity: HumorIntensity =
         query?.intensity === 'iniciante'
           ? 'iniciante'
           : query?.intensity === 'moderado'
           ? 'moderado'
           : 'roast';
+      const shouldWaitForInit = query?.waitInit === '1';
 
       app.log.info(
-        `[Gateway] Novo cliente mobile conectado (intensity=${initialIntensity})`
+        `[Gateway] Novo cliente mobile conectado (intensity=${currentIntensity}, waitInit=${shouldWaitForInit})`
       );
 
       const sendToClient = (payload: Record<string, unknown>) => {
@@ -159,72 +160,114 @@ const registerRoutes = async () => {
         }
       };
 
-      const geminiSession = new GeminiLiveSession(initialIntensity, {
-        onReady: () => {
-          sendToClient({
-            type: 'session_ready',
-            sampleRateIn: CONFIG.audio.inputSampleRate,
-            sampleRateOut: CONFIG.audio.outputSampleRate,
-            intensity: initialIntensity,
-          });
-        },
-        onAudioChunk: (pcm24kBase64) => {
-          sendToClient({
-            type: 'audio_output',
-            data: pcm24kBase64,
-            sampleRate: CONFIG.audio.outputSampleRate,
-          });
-        },
-        onTurnComplete: () => {
-          sendToClient({
-            type: 'turn_complete',
-          });
-        },
-        onStatusChange: (status) => {
-          sendToClient({
-            type: 'status',
-            status,
-          });
-        },
-        onInterrupted: () => {
-          // Notifica o app mobile imediatamente para limpar o buffer de reprodução (Barge-in)
-          sendToClient({
-            type: 'barge_in',
-          });
-        },
-        onTranscript: (role, text) => {
-          sendToClient({
-            type: 'transcript',
-            role,
-            text,
-          });
-        },
-        onGrammarCorrection: (correction) => {
-          sendToClient({
-            type: 'grammar_correction',
-            correction,
-          });
-        },
-        onError: (message) => {
-          sendToClient({
-            type: 'error',
-            message,
-          });
-        },
-        onClose: () => {
-          if (socket.readyState === socket.OPEN) {
-            socket.close(1000, 'Gemini Live session ended');
-          }
-        },
-      });
+      let geminiSession: GeminiLiveSession | null = null;
+      let initTimeout: NodeJS.Timeout | null = null;
+      let isSocketClosed = false;
 
-      geminiSession.connect();
+      const startGeminiSession = (memory?: ConversationMemory) => {
+        if (geminiSession || isSocketClosed) return;
+        if (initTimeout) {
+          clearTimeout(initTimeout);
+          initTimeout = null;
+        }
+
+        const hasMemory = Boolean(
+          memory &&
+            ((memory.summary && memory.summary.trim().length > 0) ||
+              (memory.recentTurns && memory.recentTurns.length > 0) ||
+              (memory.sessionCount && memory.sessionCount > 0))
+        );
+        app.log.info(
+          `[Gateway] Iniciando GeminiLiveSession (intensity=${currentIntensity}, hasMemory=${hasMemory})`
+        );
+
+        geminiSession = new GeminiLiveSession(
+          currentIntensity,
+          {
+            onReady: () => {
+              sendToClient({
+                type: 'session_ready',
+                sampleRateIn: CONFIG.audio.inputSampleRate,
+                sampleRateOut: CONFIG.audio.outputSampleRate,
+                intensity: currentIntensity,
+              });
+            },
+            onAudioChunk: (pcm24kBase64) => {
+              sendToClient({
+                type: 'audio_output',
+                data: pcm24kBase64,
+                sampleRate: CONFIG.audio.outputSampleRate,
+              });
+            },
+            onTurnComplete: () => {
+              sendToClient({
+                type: 'turn_complete',
+              });
+            },
+            onStatusChange: (status) => {
+              sendToClient({
+                type: 'status',
+                status,
+              });
+            },
+            onInterrupted: () => {
+              // Notifica o app mobile imediatamente para limpar o buffer de reprodução (Barge-in)
+              sendToClient({
+                type: 'barge_in',
+              });
+            },
+            onTranscript: (role, text) => {
+              sendToClient({
+                type: 'transcript',
+                role,
+                text,
+              });
+            },
+            onMemorySummaryUpdate: (summary) => {
+              sendToClient({
+                type: 'memory_summary',
+                summary,
+              });
+            },
+            onGrammarCorrection: (correction) => {
+              sendToClient({
+                type: 'grammar_correction',
+                correction,
+              });
+            },
+            onError: (message) => {
+              sendToClient({
+                type: 'error',
+                message,
+              });
+            },
+            onClose: () => {
+              if (socket.readyState === socket.OPEN) {
+                socket.close(1000, 'Gemini Live session ended');
+              }
+            },
+          },
+          memory
+        );
+
+        geminiSession.connect();
+      };
+
+      if (shouldWaitForInit) {
+        // Aguarda até 1.5s pela mensagem 'session_init' com a memória salva no celular
+        initTimeout = setTimeout(() => {
+          startGeminiSession(undefined);
+        }, 1500);
+      } else {
+        // Retrocompatibilidade total com versões antigas do app (<= v1.3.0)
+        startGeminiSession(undefined);
+      }
 
       socket.on('message', (rawMessage: WebSocket.RawData, isBinary: boolean) => {
         // Suporte a envio de frames PCM binários puros (menor overhead de rede)
         if (isBinary) {
           const pcmBase64 = Buffer.from(rawMessage as Buffer).toString('base64');
-          geminiSession.sendAudioChunk(pcmBase64);
+          geminiSession?.sendAudioChunk(pcmBase64);
           return;
         }
 
@@ -233,9 +276,15 @@ const registerRoutes = async () => {
           const msg = JSON.parse(rawMessage.toString('utf-8'));
 
           switch (msg.type) {
+            case 'session_init':
+              if (!geminiSession) {
+                startGeminiSession(msg.memory as ConversationMemory | undefined);
+              }
+              break;
+
             case 'audio_chunk':
               if (typeof msg.data === 'string' && msg.data.length > 0) {
-                geminiSession.sendAudioChunk(msg.data);
+                geminiSession?.sendAudioChunk(msg.data);
               }
               break;
 
@@ -245,13 +294,14 @@ const registerRoutes = async () => {
                 msg.intensity === 'moderado' ||
                 msg.intensity === 'roast'
               ) {
-                geminiSession.updateIntensity(msg.intensity);
+                currentIntensity = msg.intensity;
+                geminiSession?.updateIntensity(msg.intensity);
               }
               break;
 
             case 'client_barge_in':
               // O próprio cliente cortou a fala localmente
-              geminiSession.handleClientBargeIn();
+              geminiSession?.handleClientBargeIn();
               sendToClient({ type: 'status', status: 'listening' });
               break;
 
@@ -268,13 +318,23 @@ const registerRoutes = async () => {
       });
 
       socket.on('close', () => {
+        isSocketClosed = true;
+        if (initTimeout) {
+          clearTimeout(initTimeout);
+          initTimeout = null;
+        }
         app.log.info('[Gateway] Cliente mobile desconectado. Encerrando sessão Gemini Live.');
-        geminiSession.close();
+        geminiSession?.close();
       });
 
       socket.on('error', (err) => {
+        isSocketClosed = true;
+        if (initTimeout) {
+          clearTimeout(initTimeout);
+          initTimeout = null;
+        }
         app.log.error(`[Gateway] Erro no socket mobile: ${err.message}`);
-        geminiSession.close();
+        geminiSession?.close();
       });
     });
   });

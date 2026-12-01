@@ -1,9 +1,10 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { CorrectionCategory, GrammarCorrection } from '../types/tutor';
 
 interface CorrectionCardProps {
   item: GrammarCorrection;
+  onDelete?: (id: string) => void;
 }
 
 const CATEGORY_LABELS: Record<
@@ -16,12 +17,19 @@ const CATEGORY_LABELS: Record<
   naturalness: { label: 'INGLÊS NATURAL', color: '#06B6D4' },
 };
 
-export const CorrectionCard: React.FC<CorrectionCardProps> = ({ item }) => {
+export const CorrectionCard: React.FC<CorrectionCardProps> = ({
+  item,
+  onDelete,
+}) => {
   const cat = CATEGORY_LABELS[item.category] || CATEGORY_LABELS.grammar;
-  const formattedTime = new Date(item.timestamp).toLocaleTimeString('pt-BR', {
+  const dateObj = new Date(item.timestamp);
+  const formattedDate = dateObj.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+  });
+  const formattedTime = dateObj.toLocaleTimeString('pt-BR', {
     hour: '2-digit',
     minute: '2-digit',
-    second: '2-digit',
   });
 
   return (
@@ -32,7 +40,22 @@ export const CorrectionCard: React.FC<CorrectionCardProps> = ({ item }) => {
             {cat.label}
           </Text>
         </View>
-        <Text style={styles.timestamp}>{formattedTime}</Text>
+        <View style={styles.headerRight}>
+          <Text style={styles.timestamp}>
+            {formattedDate} • {formattedTime}
+          </Text>
+          {onDelete && (
+            <TouchableOpacity
+              activeOpacity={0.7}
+              style={styles.deleteButton}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              onPress={() => onDelete(item.id)}
+              accessibilityLabel="Apagar esta correção"
+            >
+              <Text style={styles.deleteButtonText}>✕</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       {/* O que o aluno falou errado */}
@@ -55,7 +78,7 @@ export const CorrectionCard: React.FC<CorrectionCardProps> = ({ item }) => {
 
       {/* Bronca e explicação em português dada pela tutora */}
       <View style={styles.explanationBox}>
-        <Text style={styles.explanationTitle}>🔥 Bronca da Cláudia (PT-BR):</Text>
+        <Text style={styles.explanationTitle}>💬 Explicação da Cláudia (PT-BR):</Text>
         <Text style={styles.explanationText}>{item.explanationPt}</Text>
       </View>
     </View>
@@ -77,6 +100,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 10,
   },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   badge: {
     borderWidth: 1,
     borderRadius: 6,
@@ -92,6 +120,22 @@ const styles = StyleSheet.create({
   timestamp: {
     fontSize: 11,
     color: '#64748B',
+  },
+  deleteButton: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteButtonText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#F87171',
+    lineHeight: 14,
   },
   phraseRow: {
     flexDirection: 'row',
