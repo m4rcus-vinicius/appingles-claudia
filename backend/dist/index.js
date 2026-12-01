@@ -10,6 +10,7 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const config_js_1 = require("./config.js");
 const geminiLiveSession_js_1 = require("./services/geminiLiveSession.js");
+const tutorPersona_js_1 = require("./prompts/tutorPersona.js");
 const fastify = (0, fastify_1.default)({
     logger: true,
 });
@@ -73,12 +74,77 @@ fastify.get('/api/app-version', async () => {
         fastify.log.warn(`Erro ao consultar GitHub Releases: ${err}`);
     }
     return {
-        version: '1.3.0',
-        name: 'Cláudia v1.3.0 (Modo Iniciante)',
-        notes: 'Nova modalidade Iniciante (zero broncas e muito acolhedora).',
+        version: '1.5.0',
+        name: 'Cláudia v1.5.0 (Legenda + Tradução na Tela)',
+        notes: 'Mostra a última pergunta/fala da Cláudia na tela com botão de tradução em português.',
         downloadUrl: 'https://github.com/m4rcus-vinicius/appingles-claudia/releases/latest/download/Claudia-Ingles-Sem-Filtro.apk',
         publishedAt: new Date().toISOString(),
     };
+});
+// Endpoint sob demanda para traduzir a última fala/pergunta da Cláudia para português brasileiro
+fastify.post('/api/translate', async (req, reply) => {
+    const body = (req.body || {});
+    const sourceText = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!sourceText) {
+        return reply.status(400).send({ error: 'Texto vazio para tradução.' });
+    }
+    const allKeys = (0, config_js_1.getAllApiKeys)();
+    const keysToTry = allKeys.length > 0 ? allKeys : [config_js_1.CONFIG.geminiApiKey].filter(Boolean);
+    if (keysToTry.length === 0) {
+        return reply.status(503).send({ error: 'Nenhuma chave de API configurada.' });
+    }
+    const fallbackModels = [
+        { name: 'gemini-3.5-flash-lite', disableThinking: false },
+        { name: 'gemini-flash-lite-latest', disableThinking: false },
+        { name: 'gemini-3.1-flash-lite-preview', disableThinking: false },
+        { name: 'gemini-3.5-flash', disableThinking: true },
+        { name: 'gemini-3.6-flash', disableThinking: true },
+        { name: 'gemini-3.7-flash', disableThinking: true },
+        { name: 'gemini-3-flash-preview', disableThinking: false },
+        { name: 'gemini-3.8-flash', disableThinking: true },
+    ];
+    const prompt = `Traduza a fala abaixo da tutora de inglês Cláudia para português brasileiro natural e claro (se alguma parte já estiver em português, apenas mantenha natural).
+Retorne APENAS a tradução final, sem comentários extras nem aspas.
+
+Texto:
+${sourceText.slice(0, 1200)}`;
+    for (const apiKey of keysToTry) {
+        for (const modelCfg of fallbackModels) {
+            try {
+                const generationConfig = {
+                    temperature: 0.1,
+                    maxOutputTokens: 350,
+                };
+                if (modelCfg.disableThinking) {
+                    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+                }
+                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelCfg.name}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        safetySettings: tutorPersona_js_1.UNFILTERED_SAFETY_SETTINGS,
+                        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                        generationConfig,
+                    }),
+                });
+                if (!res.ok)
+                    continue;
+                const data = (await res.json());
+                const parts = data?.candidates?.[0]?.content?.parts || [];
+                const textPart = parts.find((p) => p.text && !p.thought) || parts[0];
+                const translation = String(textPart?.text || '').trim();
+                if (translation.length > 0) {
+                    return { translation };
+                }
+            }
+            catch {
+                continue;
+            }
+        }
+    }
+    return reply.status(502).send({
+        error: 'Não foi possível traduzir agora. Tente novamente em alguns segundos.',
+    });
 });
 /**
  * Endpoint WebSocket principal (/ws/tutor)

@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { CorrectionCard } from './components/CorrectionCard';
 import { IntensitySelector } from './components/IntensitySelector';
+import { TutorCaptionBox } from './components/TutorCaptionBox';
 import { UpdateModal } from './components/UpdateModal';
 import { VoiceOrb } from './components/VoiceOrb';
 import { AudioStreamService } from './services/audioStreamService';
@@ -24,6 +25,7 @@ import {
   loadPersistedData,
   savePersistedData,
 } from './services/memoryStorageService';
+import { translateTutorMessage } from './services/translateService';
 import { TutorSocketClient } from './services/tutorSocketClient';
 import {
   ConversationMemory,
@@ -61,10 +63,18 @@ export default function App() {
   const [checkingUpdateManually, setCheckingUpdateManually] =
     useState<boolean>(false);
 
+  // Estados da Legenda da Última Fala da Cláudia + Tradução Sob Demanda
+  const [lastTutorMessage, setLastTutorMessage] = useState<string>('');
+  const [captionTranslation, setCaptionTranslation] = useState<string | null>(null);
+  const [showTranslation, setShowTranslation] = useState<boolean>(false);
+  const [isTranslating, setIsTranslating] = useState<boolean>(false);
+  const [isCaptionCollapsed, setIsCaptionCollapsed] = useState<boolean>(false);
+
   const socketRef = useRef<TutorSocketClient | null>(null);
   const audioRef = useRef<AudioStreamService | null>(null);
   const memoryRef = useRef<ConversationMemory>(memory);
   const correctionsRef = useRef<GrammarCorrection[]>(corrections);
+  const lastTutorMessageRef = useRef<string>('');
   const hasCountedCurrentSessionRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -180,6 +190,13 @@ export default function App() {
       onTranscript: (role, text) => {
         const cleanText = text.trim();
         if (!cleanText) return;
+        if (role === 'tutor') {
+          lastTutorMessageRef.current = cleanText;
+          setLastTutorMessage(cleanText);
+          setCaptionTranslation(null);
+          setShowTranslation(false);
+          setIsTranslating(false);
+        }
         setMemory((prev) => ({
           ...prev,
           recentTurns: [
@@ -254,6 +271,33 @@ export default function App() {
     setIntensity(newIntensity);
     socketRef.current?.setIntensity(newIntensity);
   }, []);
+
+  // Traduz sob demanda a última fala/pergunta da Cláudia (ou alterna visibilidade se já traduziu)
+  const handlePressTranslate = useCallback(async () => {
+    const currentText = lastTutorMessageRef.current.trim();
+    if (!currentText) return;
+
+    if (captionTranslation) {
+      setShowTranslation((prev) => !prev);
+      return;
+    }
+
+    setIsTranslating(true);
+    const translated = await translateTutorMessage(backendWsUrl.trim(), currentText);
+    // Garante que a Cláudia não falou uma frase nova enquanto traduzíamos a anterior
+    if (lastTutorMessageRef.current.trim() !== currentText) return;
+    setIsTranslating(false);
+
+    if (translated) {
+      setCaptionTranslation(translated);
+      setShowTranslation(true);
+    } else {
+      Alert.alert(
+        'Tradução indisponível',
+        'Não foi possível traduzir agora. Tente tocar novamente em alguns segundos.'
+      );
+    }
+  }, [backendWsUrl, captionTranslation]);
 
   // Apaga somente uma correção específica do painel (e atualiza o armazenamento local)
   const handleDeleteCorrection = useCallback((id: string) => {
@@ -387,6 +431,17 @@ export default function App() {
             ⚡ Última interrupção (Barge-in) às {lastBargeInTime}
           </Text>
         )}
+
+        {/* Legenda da última pergunta/fala da Cláudia + botão sob demanda para traduzir */}
+        <TutorCaptionBox
+          text={lastTutorMessage}
+          translation={captionTranslation}
+          showTranslation={showTranslation}
+          isTranslating={isTranslating}
+          isCollapsed={isCaptionCollapsed}
+          onToggleCollapse={() => setIsCaptionCollapsed((prev) => !prev)}
+          onPressTranslate={handlePressTranslate}
+        />
       </View>
 
       {/* Painel de Feedback de Correções Gramaticais (Persistente no Celular) */}
