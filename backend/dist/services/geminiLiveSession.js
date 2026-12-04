@@ -93,6 +93,12 @@ class GeminiLiveSession {
                 generationConfig: {
                     responseModalities: ['AUDIO'],
                     temperature: 0.9,
+                    maxOutputTokens: 4096,
+                    // Desativa thinking interno no modelo Live para não consumir o limite de tokens da fala
+                    // (evitando cortes no meio da frase) e reduzir a latência da resposta em voz
+                    thinkingConfig: {
+                        thinkingBudget: 0,
+                    },
                     speechConfig: {
                         voiceConfig: {
                             prebuiltVoiceConfig: {
@@ -256,6 +262,14 @@ class GeminiLiveSession {
             // 2. Conteúdo do Servidor
             const serverContent = response.serverContent;
             if (serverContent) {
+                // Se o servidor sinalizar interrupção explícita, descarta buffers parciais para nunca vazar meia frase
+                if (serverContent.interrupted === true) {
+                    this.currentTurnPcmBuffers = [];
+                    this.currentTutorTranscript = '';
+                    this.isGeneratingModelTurn = false;
+                    this.callbacks.onInterrupted();
+                    return;
+                }
                 if (serverContent.inputTranscription?.text) {
                     this.currentUserTranscript += serverContent.inputTranscription.text;
                 }
@@ -283,7 +297,8 @@ class GeminiLiveSession {
                         const fullTurnPcm = Buffer.concat(this.currentTurnPcmBuffers);
                         this.currentTurnPcmBuffers = [];
                         // Calcula a duração exata do áudio em ms (24000 Hz * 2 bytes = 48 bytes/ms)
-                        const playbackDurationMs = Math.ceil(fullTurnPcm.length / 48) + 500;
+                        // + 1200ms de margem para latência de rede 4G/Wi-Fi e início do player no celular
+                        const playbackDurationMs = Math.ceil(fullTurnPcm.length / 48) + 1200;
                         this.muteMicUntilTimestamp = Date.now() + playbackDurationMs;
                         this.callbacks.onStatusChange('speaking');
                         this.callbacks.onAudioChunk(fullTurnPcm.toString('base64'));
