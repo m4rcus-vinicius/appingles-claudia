@@ -97,7 +97,7 @@ export const CONFIG = {
     process.env.GEMINI_LIVE_MODEL || 'models/gemini-2.5-flash-native-audio-latest',
   geminiVoiceName: process.env.GEMINI_VOICE_NAME || 'Aoede',
   geminiWsEndpoint:
-    'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+    'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent',
   audio: {
     inputSampleRate: 16000,
     outputSampleRate: 24000,
